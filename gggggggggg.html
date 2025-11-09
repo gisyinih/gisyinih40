@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Seats</title>
+    <style>
+        #voiceSeatsContainer {
+            max-width: 600px;
+            margin: 20px auto;
+            padding: 20px;
+            background: #f5f5f5;
+            border-radius: 10px;
+        }
+        
+        .voice-seat {
+            background: white;
+            border: 2px solid #ddd;
+            border-radius: 10px;
+            padding: 15px;
+            margin: 10px 0;
+            text-align: center;
+        }
+        
+        .voice-seat.occupied {
+            border-color: #4CAF50;
+            background: #f0f9f0;
+        }
+        
+        #joinVoiceBtn {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 15px 25px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+    <button id="joinVoiceBtn">Join Voice</button>
+    <div id="voiceSeatsContainer"></div>
+
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    
+    <script>
+        // Simple Voice Seats System
+        class SimpleVoiceSeats {
+            constructor() {
+                this.seats = [];
+                this.currentSeat = null;
+                this.localStream = null;
+            }
+
+            init() {
+                console.log('🔊 Starting voice system...');
+                this.createSeats();
+                this.setupButton();
+                this.setupFirebase();
+                console.log('✅ Voice system ready!');
+            }
+
+            createSeats() {
+                const container = document.getElementById('voiceSeatsContainer');
+                container.innerHTML = '<h3>Voice Chat Seats</h3>';
+                
+                for (let i = 1; i <= 5; i++) {
+                    const seat = document.createElement('div');
+                    seat.className = 'voice-seat';
+                    seat.id = `seat${i}`;
+                    seat.innerHTML = `
+                        <div>Seat ${i}</div>
+                        <div class="status">Empty</div>
+                        <button onclick="voiceSystem.toggleSeat('seat${i}')">Join</button>
+                    `;
+                    container.appendChild(seat);
+                    
+                    this.seats.push({
+                        id: `seat${i}`,
+                        element: seat,
+                        occupied: false,
+                        userId: null,
+                        username: null
+                    });
+                }
+            }
+
+            setupButton() {
+                const btn = document.getElementById('joinVoiceBtn');
+                btn.onclick = () => this.toggleJoin();
+            }
+
+            setupFirebase() {
+                if (!firebase.auth().currentUser) {
+                    setTimeout(() => this.setupFirebase(), 1000);
+                    return;
+                }
+                
+                firebase.database().ref('voiceSeats').on('value', (snapshot) => {
+                    const data = snapshot.val() || {};
+                    this.updateSeats(data);
+                });
+            }
+
+            updateSeats(data) {
+                this.seats.forEach(seat => {
+                    const seatData = data[seat.id];
+                    if (seatData && seatData.userId !== firebase.auth().currentUser?.uid) {
+                        seat.occupied = true;
+                        seat.userId = seatData.userId;
+                        seat.username = seatData.username;
+                        this.updateSeatDisplay(seat);
+                    } else if (!seatData && seat.occupied && seat.userId !== firebase.auth().currentUser?.uid) {
+                        seat.occupied = false;
+                        seat.userId = null;
+                        seat.username = null;
+                        this.updateSeatDisplay(seat);
+                    }
+                });
+            }
+
+            updateSeatDisplay(seat) {
+                const seatElement = seat.element;
+                if (seat.occupied) {
+                    seatElement.classList.add('occupied');
+                    seatElement.innerHTML = `
+                        <div>${seat.username}</div>
+                        <div class="status">Connected</div>
+                        <button onclick="voiceSystem.kickSeat('${seat.id}')">Kick</button>
+                    `;
+                } else {
+                    seatElement.classList.remove('occupied');
+                    seatElement.innerHTML = `
+                        <div>Seat ${seat.id.replace('seat', '')}</div>
+                        <div class="status">Empty</div>
+                        <button onclick="voiceSystem.toggleSeat('${seat.id}')">Join</button>
+                    `;
+                }
+            }
+
+            async toggleJoin() {
+                if (this.currentSeat) {
+                    await this.leaveSeat();
+                } else {
+                    await this.joinSeat();
+                }
+            }
+
+            async toggleSeat(seatId) {
+                if (this.currentSeat === seatId) {
+                    await this.leaveSeat();
+                } else if (!this.currentSeat) {
+                    await this.joinSeat(seatId);
+                }
+            }
+
+            async joinSeat(seatId = null) {
+                try {
+                    const user = firebase.auth().currentUser;
+                    if (!user) {
+                        alert('Please login first');
+                        return;
+                    }
+
+                    const seat = seatId ? 
+                        this.seats.find(s => s.id === seatId) :
+                        this.seats.find(s => !s.occupied);
+
+                    if (!seat) {
+                        alert('No available seats');
+                        return;
+                    }
+
+                    // Try to get microphone
+                    try {
+                        this.localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                        console.log('Microphone access granted');
+                    } catch (error) {
+                        console.log('Microphone not available');
+                    }
+
+                    seat.occupied = true;
+                    seat.userId = user.uid;
+                    seat.username = user.displayName || 'User';
+                    this.currentSeat = seat.id;
+
+                    this.updateSeatDisplay(seat);
+
+                    // Save to Firebase
+                    await firebase.database().ref(`voiceSeats/${seat.id}`).set({
+                        userId: seat.userId,
+                        username: seat.username,
+                        joinedAt: Date.now()
+                    });
+
+                    document.getElementById('joinVoiceBtn').textContent = 'Leave Voice';
+                    console.log('Joined seat:', seat.id);
+
+                } catch (error) {
+                    console.error('Join error:', error);
+                    alert('Failed to join seat');
+                }
+            }
+
+            async leaveSeat() {
+                if (!this.currentSeat) return;
+
+                const seat = this.seats.find(s => s.id === this.currentSeat);
+                if (seat) {
+                    // Stop microphone
+                    if (this.localStream) {
+                        this.localStream.getTracks().forEach(track => track.stop());
+                        this.localStream = null;
+                    }
+
+                    seat.occupied = false;
+                    seat.userId = null;
+                    seat.username = null;
+                    this.currentSeat = null;
+
+                    this.updateSeatDisplay(seat);
+
+                    // Remove from Firebase
+                    await firebase.database().ref(`voiceSeats/${seat.id}`).remove();
+
+                    document.getElementById('joinVoiceBtn').textContent = 'Join Voice';
+                    console.log('Left seat:', seat.id);
+                }
+            }
+
+            async kickSeat(seatId) {
+                const seat = this.seats.find(s => s.id === seatId);
+                if (seat && seat.occupied) {
+                    if (confirm(`Kick ${seat.username}?`)) {
+                        await firebase.database().ref(`users/${seat.userId}/voiceKick`).set({
+                            kickedAt: Date.now()
+                        });
+                    }
+                }
+            }
+        }
+
+        // Initialize when ready
+        let voiceSystem;
+
+        function initVoiceSystem() {
+            if (!firebase.apps.length) {
+                setTimeout(initVoiceSystem, 1000);
+                return;
+            }
+
+            voiceSystem = new SimpleVoiceSeats();
+            voiceSystem.init();
+            window.voiceSystem = voiceSystem;
+        }
+
+        // Start after Firebase is ready
+        if (typeof firebase !== 'undefined') {
+            firebase.auth().onAuthStateChanged((user) => {
+                if (user) {
+                    setTimeout(initVoiceSystem, 500);
+                }
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', initVoiceSystem);
+    </script>
+</body>
+</html>
